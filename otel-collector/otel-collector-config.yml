@@ -1,0 +1,110 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  filelog:
+    include:
+      - /var/lib/docker/containers/*/*.log
+    start_at: end
+    include_file_path: true
+    include_file_name: false
+    operators:
+      - type: json_parser
+        id: parse-docker-json
+        parse_from: body
+
+      - type: move
+        from: attributes.log
+        to: body
+
+      - type: json_parser
+        id: parse-app-json
+        parse_from: body
+        if: 'body matches "^\\{"'
+
+      - type: regex_parser
+        id: parse-container-id
+        parse_from: attributes["log.file.path"]
+        regex: '^/var/lib/docker/containers/(?P<container_id>[^/]+)/.*\.log$'
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+
+  resource/traces:
+    attributes:
+      - key: deployment.environment
+        value: local
+        action: upsert
+
+  resource/logs:
+    attributes:
+      - key: service.name
+        value: sample-fastapi-service
+        action: upsert
+      - key: deployment.environment
+        value: local
+        action: upsert
+      - key: environment
+        value: local
+        action: upsert
+
+  transform/logs:
+
+    log_statements:
+
+      - context: log
+
+        statements:
+
+          - set(severity_text, attributes["levelname"]) where attributes["levelname"] != nil
+
+          - set(attributes["level"], attributes["levelname"]) where attributes["levelname"] != nil
+
+          - set(resource.attributes["service.name"], attributes["service_name"]) where attributes["service_name"] != nil
+
+          - set(resource.attributes["service_name"], attributes["service_name"]) where attributes["service_name"] != nil
+
+          - set(resource.attributes["deployment.environment"], attributes["environment"]) where attributes["environment"] != nil
+
+          - set(resource.attributes["environment"], attributes["environment"]) where attributes["environment"] != nil
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+  loki:
+    endpoint: http://loki:3100/loki/api/v1/push
+
+  debug:
+    verbosity: basic
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  telemetry:
+    metrics:
+      address: 0.0.0.0:8889
+
+  extensions:
+    - health_check
+
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [resource/traces, batch]
+      exporters: [otlp/tempo, debug]
+
+    logs:
+      receivers: [filelog]
+      processors: [transform/logs, batch]
+      exporters: [loki, debug]
